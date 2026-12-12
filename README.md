@@ -17,6 +17,13 @@ The search uses BM25 scoring across title, description, and path fields, locale-
 
 The regular `search` block from the AEM Block Collection template remains separate. The `site-search` block uses the fuzzy, progressively loaded implementation.
 
+### Scale & Page Limits
+
+| Search Tier | Recommended Sweet Spot | Upper Bound | Notes |
+| --- | --- | --- | --- |
+| **Fuzzy Web Worker** (`/query-index.json`) | **1 – 15,000** pages/items | **~25,000** rows | Progressive JSON fetch; sub-50 ms queries; ~100–250 MB tab RAM at upper bound. |
+| **Pagefind** (`/pagefind/`) | **50 – 10,000** pages | **~100,000** pages | ~40.1 MB total bundle at 100k (~50 ms warm queries; cold broad typo queries ~7 s). Above 25k–50k, split by section/locale or use a server index. |
+
 ### Search behavior
 
 - The search index is fetched in pages from a worker; results can appear while additional pages continue loading.
@@ -25,6 +32,116 @@ The regular `search` block from the AEM Block Collection template remains separa
 - The query is kept in the URL as `?q=...`; loading and result states are announced to assistive technology.
 
 The query-index endpoint and fields are site configuration. Configure them in AEM Tools; this project does not use the retired `helix-query.yaml` configuration.
+
+### Optional add-ons
+
+The default `site-search` block is unchanged and loads zero extra code when unconfigured. Add-ons are only imported when a `Site Search` block includes a `Search Configuration` (or key-value) row for `addons` with comma-separated add-on names:
+
+| Key | Example Value |
+| --- | --- |
+| `addons` | `pagefind, fragments` |
+
+#### 1. `pagefind` (whole-site search tier)
+
+Appends deduplicated Pagefind results after the fast fuzzy Web Worker results.
+
+1. Generate a static Pagefind bundle at `/pagefind/` using the included publish-time builder (or your own CI step):
+
+   ```sh
+   node scripts/pagefind-source.mjs --site https://www.example.com --output pagefind
+   ```
+
+   `scripts/pagefind-source.mjs` crawls `sitemap.xml`, scopes indexing to `<main data-pagefind-body>`, and ignores cookie/consent banners (`data-pagefind-ignore`).
+
+2. Add the following rows to your `Site Search` block:
+
+| Key | Value | Notes |
+| --- | --- | --- |
+| `addons` | `pagefind` | Enables the add-on |
+| `pagefind-bundle` | `/pagefind/pagefind.js` | Optional; default `/pagefind/pagefind.js` |
+| `pagefind-base` | `/pagefind/` | Optional; default `/pagefind/` |
+| `pagefind-limit` | `10` | Optional; max Pagefind hits appended |
+| `pagefind-origin` | `local` | Optional; e.g. `https://example.com` for cross-origin links |
+| `paths` | `/machines, /blog` | Optional; restrict results to matching path prefixes |
+| `exclude-paths` | `/fragments, /lp` | Optional; exclude matching path prefixes |
+
+#### 2. `fragments` (promoted / featured authored blocks)
+
+Injects a same-origin EDS fragment (`fragment`), sanitized inline HTML (`html`), or an allowlisted page slot (`slot`) above search results when the query matches configured terms.
+
+1. For `slot` rules, author a hidden element on the page with `data-search-fragment="promo"`.
+2. Add the allowlist and rules to your `Site Search` block:
+
+| Key | Value | Notes |
+| --- | --- | --- |
+| `addons` | `fragments` | Enables the add-on |
+| `fragment-sheet` | `/search-featured.json` | Recommended; EDS sheet with `terms, fragment, html, slot` columns (no JSON in block cells) |
+| `fragment-slots` | `promo` | Optional; allowlisted `[data-search-fragment]` slots |
+| `fragment-rules` | `[{"terms":["pricing"],"fragment":"/fragments/promo"}]` | Optional inline JSON fallback |
+
+#### 3. `suggestions` (smart clustering + EDS sheet suggestions)
+
+Generates concise, deduplicated query suggestions from either an authored EDS JSON sheet (`suggestion-sheet`), n-gram phrase clustering across results, or both:
+
+| Key | Value | Notes |
+| --- | --- | --- |
+| `addons` | `suggestions` | Enables the add-on |
+| `suggestion-sheet` | `/search-suggestions.json` | Optional; EDS sheet with `terms, suggestion, subtitle, badge, html` |
+| `suggestion-fields` | `title` | Optional; comma-separated fields for phrase clustering |
+| `suggestion-limit` | `8` | Optional; max suggestions returned |
+
+#### 4. Reference UI & drop-in customization (`blocks/site-search/ui.js`)
+
+`blocks/site-search/ui.js` is included as a clean, zero-dependency reference UI layer (`renderShell`, `renderLoading`, `renderResults`, `renderSuggestions`, `sanitizeHtml`, `highlight`) supporting Card/List view toggling, skeleton loading states, Load more pagination, and HTML-capable ARIA combobox suggestions.
+
+To swap in a custom UI without modifying `site-search.js`, either:
+- Set `ui-module` in your `Site Search` block config (e.g. `/blocks/site-search/ui.js` or your own module exporting `renderShell`, `renderLoading`, `renderResults`, or `renderResult`), or
+- Pass hooks directly to `decorate(block, { renderResult, renderResults, renderLoading, renderShell })`.
+
+#### 5. Custom add-ons
+
+Create `blocks/site-search/addons/<name>.js` and add `<name>` to `addons`. Any of these optional hooks may be exported:
+
+```js
+export default {
+  // Optional: return [{ suggestion, ... }]
+  async suggest(query, { config }) { return []; },
+
+  // Optional: filter, re-rank, or append results
+  async transformResults(query, results, { config }) { return results; },
+
+  // Optional: render custom UI into the results container
+  async render(query, container, { config }) {},
+};
+```
+
+Add-on failures are caught and logged so primary fuzzy search stays functional.
+
+#### 6. Visual Configurator & Sheet Setup (`tools/search-config/`)
+
+Open `/tools/search-config/index.html` in your browser (or register it as a DA.live / Sidekick tool) to visually toggle add-ons, browse site paths/fragments, edit curated suggestions and featured rules with live HTML preview, and copy a formatted block table straight into DA.live, Google Docs, or Word.
+
+**Where sheets live & manual setup**:
+- Dynamic search + clustered suggestions require **no** extra sheets.
+- **Multiple search configs on one site**: set the *Config Name* (or paste the search page URL) in the configurator — each name gets its own `search-<name>-suggestions.json` / `search-<name>-featured.json` sheets, and the generated block table references them. When opened inside DA.live, sheets also **auto-save** on every edit.
+- If using curated suggestions or promoted fragments:
+  1. Create `search-suggestions` and/or `search-featured` as spreadsheets in DA.live / Google Sheets / SharePoint at your site root (or export them from `/tools/search-config/index.html` and upload), then **Preview** them so EDS serves `/search-suggestions.json` and `/search-featured.json` (static `.json` files in Git also work).
+  2. Paste the generated `Site Search` block table into your `/search` page and **Preview** `/search`.
+
+#### 7. Header search entry point (`blocks/header-search/`)
+
+Make search available on **every page** from the header, in either of two modes:
+
+- `link` (pattern most sites use): the header search button navigates straight to the search page (default `/search`).
+- `overlay`: the button (or **⌘K / Ctrl+K / `/`**) opens a dialog that fetches the search page, mounts its search block — config rows included — inside the overlay, and runs the real block JS in place. Results link to normal pages; "open the search page" is one click away.
+
+Both modes lazy-load everything on first interaction (no fetch, no import, no CWV impact on pages nobody searches from). Wire-up is one dynamic import in the header block's `decorate`; enable per site via header block config rows (`page`, `mode`, `label`, `block`) or `window.headerSearchConfig`:
+
+```js
+window.headerSearchConfig = { page: '/search', mode: 'overlay', label: 'Search' };
+```
+
+For multiple search pages on one site, point each site's header (or a second entry point) at its own page, e.g. `mode: 'overlay', page: '/search/machines'`.
 
 ## Local development
 

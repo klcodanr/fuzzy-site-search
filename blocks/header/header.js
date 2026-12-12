@@ -91,6 +91,13 @@ function toggleMenu(nav, navSections, forceExpanded = null) {
  * @param {Element} block The header block element
  */
 export default async function decorate(block) {
+  // Capture header block config rows (e.g. search page/mode) before the block
+  // content is replaced by the nav fragment.
+  const searchConfig = {};
+  block.querySelectorAll(':scope > div').forEach((row) => {
+    const [key, value] = row.children;
+    if (key && value) searchConfig[key.textContent.trim()] = value.textContent.trim();
+  });
   // load nav as fragment
   const navMeta = getMetadata('nav');
   const navPath = navMeta ? new URL(navMeta, window.location).pathname : '/nav';
@@ -152,6 +159,11 @@ export default async function decorate(block) {
   // prevent mobile nav behavior on window resize
   toggleMenu(nav, navSections, isDesktop.matches);
   isDesktop.addEventListener('change', () => toggleMenu(nav, navSections, isDesktop.matches));
+
+  // Header search entry point (link or overlay mode); fails silently if absent.
+  import('../header-search/header-search.js')
+    .then(({ initHeaderSearch }) => initHeaderSearch(nav, searchConfig))
+    .catch(() => { /* search add-on optional */ });
 
   const navWrapper = document.createElement('div');
   navWrapper.className = 'nav-wrapper';

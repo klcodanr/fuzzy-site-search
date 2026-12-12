@@ -1,0 +1,61 @@
+name: Rebuild Pagefind Index on Publish
+
+on:
+  repository_dispatch:
+    types: [pagefind-rebuild, da-publish]
+  workflow_dispatch:
+    inputs:
+      site:
+        description: Published site origin (defaults to vars.SITE_URL or https://main--<repo>--<owner>.aem.live)
+        required: false
+        default: ''
+      paths:
+        description: Comma-separated changed paths (empty = rebuild all applicable configs)
+        required: false
+        default: ''
+      force:
+        description: Bypass last-modified pre-check and force rebuild
+        type: boolean
+        required: false
+        default: false
+  schedule:
+    - cron: '0 3 * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pagefind-index-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  reindex:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Rebuild applicable Pagefind bundles
+        env:
+          SITE_URL: ${{ github.event.client_payload.site || inputs.site || vars.SITE_URL || format('https://main--{0}--{1}.aem.live', github.event.repository.name, github.repository_owner) }}
+          CHANGED_PATHS: ${{ github.event.client_payload.paths || github.event.client_payload.path || inputs.paths }}
+          FORCE_REBUILD: ${{ github.event_name == 'repository_dispatch' && (github.event.client_payload.force || 'true') || inputs.force || 'false' }}
+          PAGEFIND_SITE_TOKEN: ${{ secrets.PAGEFIND_SITE_TOKEN }}
+        run: node scripts/pagefind-publish.mjs
+
+      - name: Commit updated Pagefind bundles
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add pagefind*
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: rebuild pagefind index on publish"
+            git pull --rebase
+            git push
+          fi
